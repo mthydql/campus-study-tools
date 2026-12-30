@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 
 from campus_tools import rooms, transcript
 from campus_tools.access import TICKET_LIFETIME, TicketRegistry, resolve_signing_key
+from campus_tools.booking import routes as booking_routes
 from campus_tools.feedback import routes as feedback_routes
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -121,6 +122,8 @@ class AvailabilityForm(BaseModel):
 async def application_lifetime(_app: FastAPI):
     yield
     rooms.connections.close()
+    booking_routes.scheduler.close()
+    booking_routes.workspaces.close()
     feedback_routes.workspaces.close()
 
 
@@ -204,6 +207,8 @@ def lock_site(request: Request):
         _ticket_store().withdraw(raw)
         key = hashlib.sha256(raw.encode("utf-8")).hexdigest()
         rooms.connections.disconnect(key)
+        booking_routes.scheduler.disconnect(key)
+        booking_routes.workspaces.disconnect(key)
         feedback_routes.workspaces.release(key)
     resp = JSONResponse({"ok": True})
     resp.delete_cookie(COOKIE_NAME)
@@ -274,6 +279,10 @@ def read_transcript(request: Request):
 
 feedback_routes.register_routes(app, _request_scope, _secure_transport)
 
+# ── 座位预约 API 与「约座小帮手」（接入本地实验识别模型与定时触发） ─────────
+
+booking_routes.register_routes(app, _request_scope, _secure_transport)
+
 
 # ── 静态前端 ──────────────────────────────────────────────────────────────────
 
@@ -281,6 +290,11 @@ feedback_routes.register_routes(app, _request_scope, _secure_transport)
 @app.get("/")
 def home_page():
     return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/booking")
+def booking_page():
+    return FileResponse(STATIC_DIR / "booking.html")
 
 
 app.mount("/", StaticFiles(directory=str(STATIC_DIR)), name="static")

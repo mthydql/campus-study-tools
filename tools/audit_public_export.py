@@ -15,6 +15,13 @@ VENDOR = {
     "campus_tools/static/vendor/vue.global.prod.js": "b50eeefe35d41636bb96c92b40f1df0b4fb7914e07b3c625b1ec15e9748767b9",
     "campus_tools/static/vendor/vue.LICENSE": "1bb85cc9b13b81ef41c81c51866172fc345e0503c86726a6755b796590b70175",
 }
+MODEL_ASSETS = {
+    "campus_tools/booking/captcha_models/assets/login/common_old.onnx": "b8f2ad9cbc1f2e3922a6cb9459e30824e7e2467f3fb4fd61420640e34ea0bf68",
+    "campus_tools/booking/captcha_models/assets/login/charset_old.json": "342d871c34fd467420cd39b58a4624b505da53114e77a69b43b48b8a3ee1b24d",
+    "campus_tools/booking/captcha_models/assets/login/ddddocr.LICENSE": "6517f9f8ea3088e78633d768cff8b3a6e1e977365d22a5854f8aadd52d6f2bb4",
+    "campus_tools/booking/captcha_models/assets/single/baseline.npz": "dc8d03b0c10a0fcdf42d9d852ab37367c69e094d0d31aff5dad69fac14c4a1f2",
+    "campus_tools/booking/captcha_models/assets/triple/click3.npz": "6ac24641e4dca4c38fa4d1b6914393e3a2f9620f5b00a838c5c12fb7abde9832",
+}
 CHECKS = {
     "email": re.compile(r"[\w.+%-]+@[\w.-]+\.[A-Za-z]{2,}\b"),
     "private_key": re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"),
@@ -26,8 +33,16 @@ CHECKS = {
 }
 EXAMPLE_DEFAULTS = {
     "CAMPUS_DATA_DIR": "./data",
+    "CAMPUS_JW_ORIGIN": "http://jwstudent.lnu.edu.cn",
+    "CAMPUS_JW_MD5_SALT": "{Urp602019}",
+    "CAMPUS_JW_SM3_SALT": "{Urp602023}",
+    "CAMPUS_SEAT_ORIGIN": "http://libseat.lnu.edu.cn",
+    "CAMPUS_SEAT_HMAC_SECRET": "leos3cr3t",
+    "CAMPUS_SEAT_AES_KEY": "server_date_time",
+    "CAMPUS_SEAT_AES_IV": "client_date_time",
     "CAMPUS_EVALUATION_SUBMIT": "0",
     "CAMPUS_EVALUATION_AUTO": "0",
+    "CAMPUS_SEAT_SUBMIT": "1",
 }
 
 
@@ -56,6 +71,10 @@ def inspect_sources(root: Path = ROOT) -> list[str]:
             continue
         if path.is_dir():
             continue
+        if name in MODEL_ASSETS:
+            if hashlib.sha256(path.read_bytes()).hexdigest() != MODEL_ASSETS[name]:
+                problems.append(f"model_asset_mismatch {name}")
+            continue
         if (
             name != ".env.example"
             and path.name.lower().startswith(".env")
@@ -76,6 +95,10 @@ def inspect_sources(root: Path = ROOT) -> list[str]:
                 ".bin",
                 ".ckpt",
                 ".onnx",
+                ".npz",
+                ".pt",
+                ".pth",
+                ".safetensors",
             }
             or any(part in {"data", "logs", "backups"} for part in rel.parts)
         ):
@@ -98,6 +121,9 @@ def inspect_sources(root: Path = ROOT) -> list[str]:
     for name in VENDOR:
         if not (root / name).is_file():
             problems.append(f"missing_vendor {name}")
+    for name in MODEL_ASSETS:
+        if not (root / name).is_file():
+            problems.append(f"missing_model_asset {name}")
     return problems
 
 

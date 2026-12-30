@@ -119,3 +119,24 @@ def test_missing_portal_settings_never_send_credentials(monkeypatch, mode):
         assert connection.token == "sample"
     finally:
         connection.close()
+
+
+def test_authenticate_reads_error_code_from_url_query(monkeypatch):
+    monkeypatch.setenv("CAMPUS_JW_ORIGIN", "http://portal.example.invalid")
+    monkeypatch.setenv("CAMPUS_JW_MD5_SALT", "sample-salt")
+    connection = rooms.PortalConnection()
+    connection.token = "tok1"
+    connection.encode_type = "md5"
+
+    class RedirectReply:
+        url = "http://portal.example.invalid/login?errorCode=badCaptcha"
+        text = ""
+
+    monkeypatch.setattr(connection, "_send", lambda *a, **kw: RedirectReply())
+    try:
+        with pytest.raises(rooms.PortalError) as exc:
+            connection.authenticate("student", "dummy", "wrong", owner="tester")
+        assert exc.value.status == 400
+        assert "验证码错误" in str(exc.value)
+    finally:
+        connection.close()

@@ -18,6 +18,7 @@
         <button type="button" :class="{active: tab==='classrooms'}" @click="openPanel('classrooms')">空教室查询</button>
         <button type="button" :class="{active: tab==='gpa'}" @click="openPanel('gpa')">GPA 计算模拟</button>
         <button type="button" :class="{active: tab==='evaluations'}" @click="openPanel('evaluations')">期末教评</button>
+        <a class="nav-link" href="/booking.html">约座小帮手</a>
         <button type="button" class="ghost" @click="lockTools">{{ me.password_required ? '退出' : '清除会话' }}</button>
       </nav>
     </div>
@@ -49,10 +50,10 @@
             <button v-if="classroom.authenticated" type="button" class="btn outline" @click="leavePortal" :disabled="!!classroom.busy">退出教务</button>
           </div>
 
-          <form v-if="!classroom.authenticated" @submit.prevent="connectPortal" class="grid-form">
+          <form v-if="!classroom.authenticated" @submit.prevent="connectPortal" class="portal-login-form">
             <label>学号<input v-model.trim="classroom.account" placeholder="输入教务学号" required></label>
             <label>教务密码<input type="password" v-model="classroom.password" placeholder="输入教务密码" required></label>
-            <label>
+            <label class="captcha-field">
               验证码（手动输入）
               <div class="captcha-row">
                 <input v-model.trim="classroom.captcha" placeholder="输入右侧字符" maxlength="8" required>

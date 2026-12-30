@@ -421,7 +421,7 @@ class PortalConnection:
                 "j_captcha": captcha,
             },
         )
-        code = parse_qs(urlparse(r.url).available_rooms).get("errorCode", [""])[0]
+        code = parse_qs(urlparse(r.url).query).get("errorCode", [""])[0]
         if code or "/login" in urlparse(r.url).path or "j_spring_security_check" in r.text:
             self.account = ""
             self.metadata = None

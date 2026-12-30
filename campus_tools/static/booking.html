@@ -1,0 +1,424 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>约座小帮手</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230969da'/%3E%3Cpath d='M9 10a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v7H9v-7Z' fill='%23fff'/%3E%3Cpath d='M7 18.5h18a1.5 1.5 0 0 1 0 3H7a1.5 1.5 0 0 1 0-3Zm3.5 3h2v4.5h-2zm9 0h2v4.5h-2z' fill='%23fff'/%3E%3Ccircle cx='23.5' cy='9' r='4.5' fill='%231a7f37' stroke='%230969da' stroke-width='1.5'/%3E%3Cpath d='M23.5 6.8v2.4l1.7 1' fill='none' stroke='%23fff' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/booking.css">
+</head>
+<body>
+<div id="app" v-cloak>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="helper-brand">
+        <svg class="helper-logo" viewBox="0 0 32 32" aria-hidden="true">
+          <rect width="32" height="32" rx="8" fill="#0969da"/>
+          <path d="M9 10.5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2V17H9v-6.5Z" fill="#ffffff"/>
+          <path d="M7 18.5h18a1.5 1.5 0 0 1 0 3H7a1.5 1.5 0 0 1 0-3Z" fill="#ddf4ff"/>
+          <rect x="10.5" y="21.5" width="2.2" height="4.5" rx="1" fill="#ffffff"/>
+          <rect x="19.3" y="21.5" width="2.2" height="4.5" rx="1" fill="#ffffff"/>
+          <circle cx="23.5" cy="9" r="5" fill="#1a7f37" stroke="#0969da" stroke-width="1.5"/>
+          <path d="M23.5 6.6v2.5l1.8 1.1" fill="none" stroke="#ffffff" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <strong>约座小帮手</strong>
+        <span class="badge">定时直连</span>
+      </div>
+      <nav class="nav" v-if="me.authed">
+        <button type="button" :class="{active: tab==='auto'}" @click="switchTab('auto')">自动约座</button>
+        <button type="button" :class="{active: tab==='browse'}" @click="switchTab('browse')">选座浏览</button>
+        <button type="button" :class="{active: tab==='orders'}" @click="switchTab('orders')">我的预约</button>
+        <button v-if="session.authenticated" type="button" class="ghost" @click="disconnectSession">退出账号</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <div v-if="toast" class="toast" :class="toast.kind">{{ toast.msg }}</div>
+
+    <!-- 访问口令门禁（仅当服务端设置 CAMPUS_ACCESS_PASSWORD 时出现） -->
+    <section v-if="!me.authed" class="card auth-card">
+      <h1>进入约座小帮手</h1>
+      <p class="muted">当前部署已启用访问口令，请输入口令后继续。</p>
+      <form @submit.prevent="unlock" class="stack">
+        <input type="password" v-model="accessPassword" placeholder="输入访问口令" autocomplete="current-password" required>
+        <p class="err" v-if="authError">{{ authError }}</p>
+        <button class="btn primary" type="submit" :disabled="busy.auth">{{ busy.auth ? '验证中…' : '进入页面' }}</button>
+      </form>
+    </section>
+
+    <template v-else>
+      <div class="status-pills">
+        <span class="pill" :class="caps.configured ? 'ok' : 'err'">
+          上游地址：{{ caps.configured ? '已配置' : '未配置 CAMPUS_SEAT_ORIGIN' }}
+        </span>
+        <span class="pill" :class="caps.can_submit ? 'ok' : 'warn'">
+          真实提交：{{ caps.can_submit ? '已开启' : '未开启 CAMPUS_SEAT_SUBMIT=1' }}
+        </span>
+        <span class="pill" :class="caps.auto_solver_available ? 'ok' : 'warn'">
+          自动识别模型：{{ caps.auto_solver_available ? '已就绪' : '缺少依赖 requirements-models.txt' }}
+        </span>
+        <span class="pill info">定时模式：早间执行（{{ caps.timezone }}）</span>
+      </div>
+
+      <!-- 1. 自动约座（早间定时 / 立即执行） -->
+      <section v-show="tab==='auto'" class="stack-lg">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>自动约座（真实链路）</h2>
+              <p class="muted">调用内置识别模型自动完成登录与点选校验，支持立即执行或加入早间定时队列。</p>
+            </div>
+            <button type="button" class="btn outline" @click="switchTab('browse')">从选座浏览填入</button>
+          </div>
+
+          <form @submit.prevent="scheduleBooking" class="stack">
+            <div class="grid-form">
+              <label>学号
+                <input v-model.trim="form.account" placeholder="输入预约学号" autocomplete="username">
+              </label>
+              <label>密码
+                <input type="password" v-model="form.password" placeholder="输入密码（仅存内存）" autocomplete="current-password">
+              </label>
+              <label>预约日期
+                <input type="date" v-model="form.date" required>
+              </label>
+              <label>校区
+                <select v-model="form.campus" @change="onFormCampusChange">
+                  <option value="">请选择校区</option>
+                  <option v-for="c in catalog" :key="c.name" :value="c.name">{{ c.name }}</option>
+                </select>
+              </label>
+              <label>自习室
+                <select v-model="form.room_name" @change="onFormRoomChange">
+                  <option value="">{{ form.campus ? '请选择自习室' : '请先选校区' }}</option>
+                  <option v-for="room in formRooms" :key="room" :value="room">{{ room }}</option>
+                </select>
+              </label>
+              <label>座位号
+                <input v-model.trim="form.seat_no" @input="form.seat_id=''" placeholder="例如：012">
+              </label>
+              <label>开始时段
+                <input list="slot-options" v-model.trim="form.start_value" placeholder="如 08:00" required>
+              </label>
+              <label>结束时段
+                <input list="slot-options" v-model.trim="form.end_value" placeholder="如 22:00" required>
+              </label>
+            </div>
+
+            <datalist id="slot-options">
+              <option v-for="slot in slotPresets" :key="slot" :value="slot"></option>
+            </datalist>
+
+            <details class="options-fold">
+              <summary>可选参数：座位 ID 直填 / 坐标显示尺寸</summary>
+              <div class="grid-form">
+                <label>座位 ID（选填，填写后优先按 ID）
+                  <input type="number" min="1" v-model.number="form.seat_id" placeholder="例如：12345">
+                </label>
+                <label>显示宽度（px，留空用原图尺寸）
+                  <input type="number" min="1" max="4096" v-model.number="form.display_width" placeholder="可选">
+                </label>
+                <label>显示高度（px，留空用原图尺寸）
+                  <input type="number" min="1" max="4096" v-model.number="form.display_height" placeholder="可选">
+                </label>
+              </div>
+            </details>
+
+            <p class="err" v-if="formError">{{ formError }}</p>
+
+            <div class="row-gap wrap">
+              <button type="submit" class="btn primary" :disabled="busy.schedule || busy.run">
+                {{ busy.schedule ? '创建中…' : '加入早间定时' }}
+              </button>
+              <button type="button" class="btn outline" @click="runNow" :disabled="busy.run || busy.schedule">
+                {{ busy.run ? '执行中…' : '立即执行真实链路' }}
+              </button>
+            </div>
+          </form>
+
+          <div v-if="lastResult" class="result-box" :class="lastResult.ok ? 'ok' : (lastResult.uncertain ? 'warn' : 'err')" style="margin-top: 14px;">
+            <div class="row-gap wrap">
+              <span class="tag" :class="lastResult.ok ? 'ok' : (lastResult.uncertain ? 'warn' : 'err')">
+                {{ lastResult.ok ? '成功' : (lastResult.uncertain ? '结果待核对' : '未成功') }}
+              </span>
+              <span class="mono">步骤：{{ lastResult.step }}</span>
+            </div>
+            <div>{{ lastResult.message }}</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>定时任务列表</h2>
+              <p class="muted">任务仅保存在服务端内存中，执行结束、取消或服务关闭后立即清空密码。</p>
+            </div>
+            <button type="button" class="btn outline" @click="loadTasks" :disabled="busy.tasks">
+              {{ busy.tasks ? '刷新中…' : '刷新任务' }}
+            </button>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>任务 ID</th>
+                  <th>触发时间</th>
+                  <th>自习室 / 座位</th>
+                  <th>日期与时段</th>
+                  <th>状态</th>
+                  <th>结果说明</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="task in tasks" :key="task.task_id">
+                  <td class="mono">{{ task.task_id }}</td>
+                  <td class="mono">{{ formatTime(task.trigger_at) }}</td>
+                  <td>{{ taskTarget(task) }}</td>
+                  <td>{{ task.date }} · {{ task.start_value }}–{{ task.end_value }}</td>
+                  <td><span class="tag" :class="taskTone(task.status)">{{ taskLabel(task.status) }}</span></td>
+                  <td>{{ task.message }}</td>
+                  <td>
+                    <button v-if="task.status==='scheduled'" type="button" class="btn outline mini" @click="cancelTask(task.task_id)">取消</button>
+                    <span v-else class="muted">—</span>
+                  </td>
+                </tr>
+                <tr v-if="!tasks.length"><td colspan="7" class="muted">暂无定时任务</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. 选座浏览（自动识别登录 / 浏览布局 / 手动或自动点选） -->
+      <section v-show="tab==='browse'" class="stack-lg">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>{{ session.authenticated ? `已登录：${session.account}` : '登录预约系统' }}</h2>
+              <p class="muted">内置双校区全部 21 间自习室目录，点击即可填入；登录后可查看实时座位并直接选座。</p>
+            </div>
+            <button v-if="session.authenticated" type="button" class="btn outline" @click="disconnectSession">退出账号</button>
+          </div>
+
+          <div v-if="catalog.length" class="catalog-groups">
+            <div v-for="group in catalog" :key="group.name">
+              <p class="catalog-group-title">{{ group.name }}（{{ group.rooms.length }} 间）</p>
+              <div class="catalog-pills">
+                <button
+                  v-for="room in group.rooms"
+                  :key="room"
+                  type="button"
+                  class="room-pill"
+                  :class="{active: form.campus===group.name && form.room_name===room}"
+                  @click="pickCatalogRoom(group.name, room)"
+                >{{ room }}</button>
+              </div>
+            </div>
+          </div>
+
+          <div v-if="!session.authenticated" class="stack">
+            <form @submit.prevent="autoLogin" class="grid-form">
+              <label>学号<input v-model.trim="login.account" placeholder="输入学号" required></label>
+              <label>密码<input type="password" v-model="login.password" placeholder="输入密码" required></label>
+              <div class="row-gap wrap">
+                <button type="submit" class="btn primary" :disabled="busy.login">
+                  {{ busy.login ? '识别登录中…' : '自动识别登录' }}
+                </button>
+                <button type="button" class="btn outline" @click="toggleManualLogin">
+                  {{ login.manual ? '收起手动码' : '手动验证码' }}
+                </button>
+              </div>
+            </form>
+
+            <div v-if="login.manual" class="grid-form">
+              <label>
+                手动验证码
+                <div class="captcha-row">
+                  <input v-model.trim="login.answer" placeholder="输入字符" maxlength="16">
+                  <img v-if="login.captchaImage" :src="login.captchaImage" alt="登录验证码" class="captcha-img" @click="fetchLoginCaptcha" title="点击刷新">
+                  <button type="button" class="btn outline" @click="fetchLoginCaptcha" :disabled="busy.captcha">刷新</button>
+                </div>
+              </label>
+              <div>
+                <button type="button" class="btn primary" @click="manualLogin" :disabled="busy.login || !login.captchaId || !login.answer">手动登录</button>
+              </div>
+            </div>
+
+            <p class="err" v-if="loginError">{{ loginError }}</p>
+          </div>
+
+          <div v-else class="stack">
+            <div class="grid-form">
+              <label>日期
+                <input type="date" v-model="browse.date" @change="onBrowseDateChange">
+              </label>
+              <label>楼栋
+                <select v-model="browse.buildingId" @change="loadRooms">
+                  <option value="">请选择楼栋</option>
+                  <option v-for="b in browse.buildings" :key="b.id" :value="b.id">{{ b.name }}</option>
+                </select>
+              </label>
+              <div class="row-gap wrap">
+                <button type="button" class="btn outline" @click="loadFilters" :disabled="busy.browse">刷新楼栋</button>
+                <button type="button" class="btn outline" @click="loadRooms" :disabled="busy.browse || !browse.buildingId">加载房间</button>
+              </div>
+            </div>
+
+            <p class="err" v-if="browseError">{{ browseError }}</p>
+
+            <div v-if="browse.rooms.length" class="stack">
+              <h3>选择房间</h3>
+              <div class="room-list">
+                <button
+                  v-for="room in browse.rooms"
+                  :key="room.id"
+                  type="button"
+                  class="room-chip"
+                  :class="{active: browse.roomId===room.id}"
+                  @click="selectRoom(room.id)"
+                >
+                  <strong>{{ room.name }}</strong>
+                  <span class="muted">空闲 {{ room.free ?? '—' }}</span>
+                </button>
+              </div>
+            </div>
+
+            <div v-if="browse.seats.length" class="stack">
+              <h3>选择座位（共 {{ browse.seats.length }} 个）</h3>
+              <div class="seat-grid">
+                <button
+                  v-for="seat in browse.seats"
+                  :key="seat.id"
+                  type="button"
+                  class="seat-btn"
+                  :class="{free: seat.free, active: browse.seatId===seat.id}"
+                  @click="selectSeat(seat)"
+                  :title="`ID ${seat.id}`"
+                >
+                  {{ seat.name }}
+                </button>
+              </div>
+            </div>
+
+            <div v-if="browse.seatId" class="card" style="background: var(--bg);">
+              <div class="card-head">
+                <div>
+                  <h2>已选座位：{{ browse.seatName || browse.seatId }}</h2>
+                  <p class="muted mono">seat_id={{ browse.seatId }} · date={{ browse.date }}</p>
+                </div>
+                <button type="button" class="btn primary" @click="applyToAuto">填入自动约座</button>
+              </div>
+
+              <div class="grid-form">
+                <label>开始时段
+                  <select v-model="browse.startId" @change="loadEndTimes">
+                    <option value="">请选择开始时段</option>
+                    <option v-for="item in browse.starts" :key="item.id" :value="item.id">{{ item.value }}</option>
+                  </select>
+                </label>
+                <label>结束时段
+                  <select v-model="browse.endId">
+                    <option value="">请选择结束时段</option>
+                    <option v-for="item in browse.ends" :key="item.id" :value="item.id">{{ item.value }}</option>
+                  </select>
+                </label>
+                <div class="row-gap wrap">
+                  <button type="button" class="btn primary" @click="autoVerifyAndReserve" :disabled="busy.reserve || !browse.startId || !browse.endId">
+                    {{ busy.reserve ? '提交中…' : '自动点选并提交' }}
+                  </button>
+                  <button type="button" class="btn outline" @click="startManualClick" :disabled="busy.click || !browse.startId || !browse.endId">
+                    手动点选提交
+                  </button>
+                </div>
+              </div>
+
+              <div v-if="clickCap.bgImage" class="captcha-panel" style="margin-top: 12px;">
+                <div class="captcha-hint-row">
+                  <span>请按顺序点选 {{ clickCap.count }} 个字：</span>
+                  <img v-if="clickCap.wordImage" :src="clickCap.wordImage" alt="提示文字" class="captcha-word">
+                  <span class="muted" v-if="clickCap.mode==='auto'">自动模型标注位置（{{ clickCap.points.length }}/{{ clickCap.count }}）</span>
+                  <span class="muted" v-else>已选 {{ clickCap.points.length }}/{{ clickCap.count }}</span>
+                  <button v-if="clickCap.mode==='manual'" type="button" class="btn outline mini" @click="resetClickPoints">清空重选</button>
+                  <button v-if="clickCap.mode==='manual'" type="button" class="btn primary mini" @click="submitManualClick" :disabled="busy.reserve || clickCap.points.length!==clickCap.count">
+                    校验并提交
+                  </button>
+                </div>
+                <div class="captcha-stage">
+                  <img :src="clickCap.bgImage" alt="点选背景图" @click="recordClickPoint">
+                  <span
+                    v-for="(pt, idx) in clickCap.overlay"
+                    :key="idx"
+                    class="click-dot"
+                    :style="{left: pt.left, top: pt.top}"
+                  >{{ idx + 1 }}</span>
+                </div>
+                <p class="err" v-if="clickCap.error">{{ clickCap.error }}</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. 我的预约 -->
+      <section v-show="tab==='orders'" class="stack-lg">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>我的预约记录</h2>
+              <p class="muted">查询当前登录账号的近期预约与状态。</p>
+            </div>
+            <button v-if="session.authenticated" type="button" class="btn outline" @click="loadOrders" :disabled="busy.orders">
+              {{ busy.orders ? '刷新中…' : '刷新记录' }}
+            </button>
+          </div>
+
+          <div v-if="!session.authenticated" class="muted">
+            请先在「选座浏览」中登录账号，再查看或取消预约记录。
+            <button type="button" class="btn outline mini" @click="switchTab('browse')">前往登录</button>
+          </div>
+
+          <template v-else>
+            <p class="err" v-if="ordersError">{{ ordersError }}</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>预约 ID</th><th>日期</th><th>时间</th><th>地点 / 座位</th><th>状态</th><th>操作</th></tr>
+                </thead>
+                <tbody>
+                  <tr v-for="row in orders" :key="row.id">
+                    <td class="mono">{{ row.id }}</td>
+                    <td>{{ row.onDate || row.date || '—' }}</td>
+                    <td>{{ row.begin || '' }}–{{ row.end || '' }}</td>
+                    <td>{{ row.location || row.roomName || row.seatName || row.seat || '—' }}</td>
+                    <td><span class="tag" :class="orderTone(row.stat)">{{ orderLabel(row.stat) }}</span></td>
+                    <td>
+                      <button
+                        v-if="canCancelOrder(row.stat)"
+                        type="button"
+                        class="btn outline mini"
+                        @click="cancelOrder(row.id)"
+                      >取消预约</button>
+                      <span v-else class="muted">—</span>
+                    </td>
+                  </tr>
+                  <tr v-if="!orders.length"><td colspan="6" class="muted">暂无预约记录</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </template>
+        </div>
+      </section>
+    </template>
+
+    <p class="helper-foot">约座小帮手 · 仅保存于本机内存</p>
+  </main>
+</div>
+
+<script src="/vendor/vue.global.prod.js"></script>
+<script src="/booking.js"></script>
+</body>
+</html>

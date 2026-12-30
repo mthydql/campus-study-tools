@@ -24,6 +24,7 @@ logs/
 *.p12
 *.local
 *.json
+!campus_tools/booking/captcha_models/assets/login/charset_old.json
 *.csv
 *.log
 *.bak
