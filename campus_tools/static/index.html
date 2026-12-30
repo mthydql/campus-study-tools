@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Campus Study Tools · 校园学习工具箱</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="app" v-cloak>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <strong>Campus Study Tools</strong>
+        <span class="badge">开源工具箱</span>
+      </div>
+      <nav class="nav" v-if="me.authed">
+        <button type="button" :class="{active: tab==='classrooms'}" @click="openPanel('classrooms')">空教室查询</button>
+        <button type="button" :class="{active: tab==='gpa'}" @click="openPanel('gpa')">GPA 计算模拟</button>
+        <button type="button" :class="{active: tab==='evaluations'}" @click="openPanel('evaluations')">期末教评</button>
+        <button type="button" class="ghost" @click="lockTools">{{ me.password_required ? '退出' : '清除会话' }}</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <div v-if="toast" class="toast" :class="toast.kind">{{ toast.msg }}</div>
+
+    <!-- 可选口令门禁（仅当服务端设置 CAMPUS_ACCESS_PASSWORD 时出现） -->
+    <section v-if="!me.authed" class="card auth-card">
+      <h1>访问验证</h1>
+      <p class="muted">当前部署已启用访问口令，请输入口令进入工具箱。</p>
+      <form @submit.prevent="unlockTools" class="stack">
+        <input type="password" v-model="accessPassword" placeholder="输入访问口令" autocomplete="current-password" required>
+        <p class="err" v-if="authError">{{ authError }}</p>
+        <button class="btn primary" type="submit" :disabled="busy.login">{{ busy.login ? '验证中…' : '进入工具箱' }}</button>
+      </form>
+    </section>
+
+    <template v-else>
+      <!-- 1. 空教室查询 -->
+      <section v-show="tab==='classrooms'" class="stack-lg">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>URP 空教室查询</h2>
+              <p class="muted">教务会话仅存内存，退出或闲置后自动销毁，不保存密码。</p>
+            </div>
+            <button v-if="classroom.authenticated" type="button" class="btn outline" @click="leavePortal" :disabled="!!classroom.busy">退出教务</button>
+          </div>
+
+          <form v-if="!classroom.authenticated" @submit.prevent="connectPortal" class="grid-form">
+            <label>学号<input v-model.trim="classroom.account" placeholder="输入教务学号" required></label>
+            <label>教务密码<input type="password" v-model="classroom.password" placeholder="输入教务密码" required></label>
+            <label>
+              验证码（手动输入）
+              <div class="captcha-row">
+                <input v-model.trim="classroom.captcha" placeholder="输入右侧字符" maxlength="8" required>
+                <img v-if="classroom.captchaImage" :src="classroom.captchaImage" alt="验证码" class="captcha-img" @click="renewChallenge" title="点击刷新">
+                <button type="button" class="btn outline" @click="renewChallenge" :disabled="classroom.busy==='captcha'">刷新</button>
+              </div>
+            </label>
+            <div class="actions">
+              <button class="btn primary" type="submit" :disabled="classroom.busy==='login'">{{ classroom.busy==='login' ? '登录中…' : '登录教务' }}</button>
+            </div>
+            <p class="err full" v-if="classroom.error">{{ classroom.error }}</p>
+          </form>
+
+          <div v-else class="stack">
+            <div class="status-line">当前教务账号：<b>{{ classroom.account }}</b></div>
+            <form @submit.prevent="searchRooms(1)" class="grid-form" v-if="classroom.metadata">
+              <label>学期
+                <select v-model="classroom.filters.term">
+                  <option v-for="t in classroom.metadata.terms" :key="t.value" :value="t.value">{{ t.label }}</option>
+                </select>
+              </label>
+              <label>校区
+                <select v-model="classroom.filters.campus" @change="classroom.filters.building=''">
+                  <option v-for="c in classroom.metadata.campuses" :key="c.value" :value="c.value">{{ c.label }}</option>
+                </select>
+              </label>
+              <label>教学楼
+                <select v-model="classroom.filters.building">
+                  <option value="">全部教学楼</option>
+                  <option v-for="b in (classroom.metadata.buildings[classroom.filters.campus] || [])" :key="b.value" :value="b.value">{{ b.label }}</option>
+                </select>
+              </label>
+              <label>教学周<input type="number" min="1" :max="classroom.metadata.weeks" v-model.number="classroom.filters.week"></label>
+              <label>星期<input type="number" min="1" max="7" v-model.number="classroom.filters.weekday"></label>
+              <label>起始节次<input type="number" min="1" :max="classroom.metadata.sections" v-model.number="classroom.filters.start"></label>
+              <label>结束节次<input type="number" min="1" :max="classroom.metadata.sections" v-model.number="classroom.filters.end"></label>
+              <div class="actions">
+                <button class="btn primary" type="submit" :disabled="classroom.busy==='query'">{{ classroom.busy==='query' ? '查询中…' : '查询空教室' }}</button>
+              </div>
+            </form>
+            <p class="err" v-if="classroom.error">{{ classroom.error }}</p>
+            <div v-if="classroom.result" class="table-wrap">
+              <p class="muted">共 {{ classroom.result.total }} 间教室（第 {{ classroom.result.page }} 页）</p>
+              <table>
+                <thead><tr><th>校区</th><th>教学楼</th><th>教室</th><th>类型</th><th>座位数</th><th>楼层</th></tr></thead>
+                <tbody>
+                  <tr v-for="(r, idx) in classroom.result.rows" :key="idx">
+                    <td>{{ r.campus }}</td><td>{{ r.building }}</td><td><b>{{ r.room }}</b></td>
+                    <td>{{ r.type }}</td><td>{{ r.seats ?? '—' }}</td><td>{{ r.floor }}</td>
+                  </tr>
+                  <tr v-if="!classroom.result.rows.length"><td colspan="6" class="muted">当前时段无空闲教室</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. GPA 计算模拟 -->
+      <section v-show="tab==='gpa'" class="stack-lg">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>GPA 成绩抓取与模拟</h2>
+              <p class="muted">复用上方教务会话抓取成绩，所有改分/加课模拟均在浏览器本地内存计算，不修改任何教务数据。</p>
+            </div>
+            <div class="row-gap">
+              <button v-if="classroom.authenticated" type="button" class="btn primary" @click="fetchTranscript({force:true})" :disabled="!!gpa.busy">{{ gpa.busy ? '抓取中…' : '重新抓取成绩' }}</button>
+              <button v-if="gpa.loaded" type="button" class="btn outline" @click="copyTotals">复制汇总</button>
+              <button v-if="gradesChanged" type="button" class="btn outline" @click="restoreTranscript">还原模拟</button>
+            </div>
+          </div>
+
+          <div v-if="!classroom.authenticated" class="muted">
+            请先在「空教室查询」标签页登录教务系统，登录后回到本页将自动抓取成绩。
+            <button type="button" class="btn outline mini" @click="openPanel('classrooms')">前往登录</button>
+          </div>
+          <p class="err" v-if="gpa.error">{{ gpa.error }}</p>
+
+          <div v-if="gpa.loaded" class="stack">
+            <div class="kpi-grid">
+              <div class="kpi"><span>{{ averageTitle }}</span><strong>{{ gradeTotals.avgGpaText }}</strong></div>
+              <div class="kpi"><span>折合百分制</span><strong>{{ gradeTotals.equivScoreText }}</strong></div>
+              <div class="kpi"><span>有效学分</span><strong>{{ gradeTotals.totalCreditsText }}</strong></div>
+              <div class="kpi"><span>计入课程</span><strong>{{ gradeTotals.countedCourses }} / {{ gradeTotals.totalCourses }}</strong></div>
+            </div>
+
+            <div class="row-gap wrap">
+              <input v-model.trim="gpa.searchQuery" placeholder="按课程名、课程号或教师筛选…" class="search-input">
+              <select v-model="gpa.filterType">
+                <option value="ALL">全部课程属性</option>
+                <option v-for="t in subjectCategories" :key="t" :value="t">{{ t }}</option>
+              </select>
+              <button type="button" class="btn outline" @click="toggleCourseForm">{{ gpa.adding ? '收起加课' : '+ 模拟新增课程' }}</button>
+            </div>
+
+            <form v-if="gpa.adding" @submit.prevent="addForecast" class="grid-form">
+              <label>课程名称<input v-model.trim="gpa.draft.name" placeholder="例如：高等数学" required></label>
+              <label>学分<input type="number" step="0.5" min="0.5" max="30" v-model="gpa.draft.credit" required></label>
+              <label>预估成绩<input v-model.trim="gpa.draft.score" placeholder="0–100 或 优秀/良好/合格" required></label>
+              <label>课程属性<input v-model.trim="gpa.draft.type" placeholder="必修/选修"></label>
+              <div class="actions"><button type="submit" class="btn primary">添加到模拟</button></div>
+              <p class="err full" v-if="gpa.addError">{{ gpa.addError }}</p>
+            </form>
+
+            <div v-for="group in visibleTerms" :key="group.key" class="sem-block">
+              <h3>{{ group.label }}（当期 {{ group.avgGpaText }} · {{ group.creditsText }} 学分）</h3>
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th>计入</th><th>课程</th><th>属性</th><th>学分</th><th>成绩（点击可模拟改分）</th><th>绩点</th></tr></thead>
+                  <tbody>
+                    <tr v-for="c in group.displayCourses" :key="c.id" :class="{'is-excluded': !c.included}">
+                      <td><input type="checkbox" v-model="c.included"></td>
+                      <td><b>{{ c.name }}</b> <small class="muted" v-if="c.is_user_created">[模拟]</small></td>
+                      <td>{{ c.type }}</td>
+                      <td>{{ c.credit }}</td>
+                      <td>
+                        <template v-if="gpa.editingId===c.id">
+                          <input class="inline-edit" v-model="gpa.editingValue" @keyup.enter="finishMarkEdit(c)" @blur="finishMarkEdit(c)">
+                        </template>
+                        <button v-else type="button" class="score-btn" @click="beginMarkEdit(c)">{{ c.score }}</button>
+                      </td>
+                      <td>{{ displayPoints(c.score) }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. 期末教评 -->
+      <section v-show="tab==='evaluations'" class="stack-lg">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>期末教学评价（预览与安全提交）</h2>
+              <p class="muted">纯内存会话；默认仅开放预览，需服务端设置 <code>CAMPUS_EVALUATION_SUBMIT=1</code> 并经本人核对后才允许提交。</p>
+            </div>
+            <button v-if="reviewState.authenticated" type="button" class="btn outline" @click="reviewAction('disconnect')" :disabled="!!evaluation.busy">断开评教</button>
+          </div>
+
+          <p class="err" v-if="evaluation.error">{{ evaluation.error }}</p>
+          <p class="muted" v-if="reviewState.available===false">当前环境缺少评教加密依赖或未配置 <code>CAMPUS_EVAL_ORIGIN</code>。</p>
+
+          <form v-if="!reviewState.authenticated && reviewState.available!==false" @submit.prevent="connectFeedback" class="grid-form">
+            <label>学号<input v-model.trim="evaluation.account" placeholder="输入学号" required></label>
+            <label>评教密码<input type="password" v-model="evaluation.password" placeholder="输入评教密码" required></label>
+            <div class="actions">
+              <button type="submit" class="btn primary" :disabled="!!evaluation.busy">{{ evaluation.busy ? '验证中…' : '验证并读取问卷' }}</button>
+            </div>
+          </form>
+
+          <div v-else-if="reviewState.authenticated" class="stack">
+            <div class="status-line">
+              状态：<b>{{ reviewHeadline }}</b>
+              <span v-if="reviewState.current"> · {{ reviewState.current }}</span>
+              <span v-if="reviewState.total">（{{ reviewState.done }}/{{ reviewState.total }}）</span>
+            </div>
+            <p class="muted" v-if="reviewState.message">{{ reviewState.message }}</p>
+            <div class="row-gap">
+              <button v-if="!reviewInProgress" type="button" class="btn outline" @click="reloadReviews" :disabled="!!evaluation.busy">重新查询</button>
+              <button v-if="reviewInProgress" type="button" class="btn outline" @click="reviewAction('stop')">停止</button>
+              <button v-if="reviewState.phase==='ready'" type="button" class="btn outline" @click="toggleReviewSelection">全选/取消</button>
+              <button v-if="reviewState.phase==='ready'" type="button" class="btn primary" @click="confirmReviews" :disabled="!canConfirmReviews">
+                {{ reviewState.can_submit ? '确认提交选中问卷' : '当前仅预览（提交未开启）' }}
+              </button>
+            </div>
+            <div v-if="reviewState.items?.length" class="table-wrap">
+              <table>
+                <thead><tr><th v-if="reviewState.phase==='ready'">选</th><th>课程</th><th>教师</th><th>类型</th><th>状态</th><th>说明</th></tr></thead>
+                <tbody>
+                  <tr v-for="item in reviewState.items" :key="item.id">
+                    <td v-if="reviewState.phase==='ready'"><input type="checkbox" v-model="item.included" :disabled="item.state!=='ready'"></td>
+                    <td>{{ item.course }}</td>
+                    <td>{{ item.teacher }}</td>
+                    <td>{{ surveyTypeLabel(item) }}</td>
+                    <td>{{ reviewStatusLabel(item) }}</td>
+                    <td>
+                      {{ item.note || '—' }}
+                      <details v-if="item.fields?.length && item.answers">
+                        <summary>查看问卷</summary>
+                        <ol class="review-fields">
+                          <li v-for="(field, i) in item.fields" :key="i">
+                            <span>{{ field.title }}</span>
+                            <strong>{{ item.answers[i] || '未填写' }}</strong>
+                          </li>
+                        </ol>
+                      </details>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+    </template>
+  </main>
+</div>
+
+<script src="/vendor/vue.global.prod.js"></script>
+<script src="/gradebook.js"></script>
+<script src="/feedback.js"></script>
+<script src="/workspace.js"></script>
+</body>
+</html>
